@@ -27,12 +27,12 @@ class WxPusherNotificationService(BaseNotificationService):
         _LOGGER.debug(f"服务初始化:sendkey={sendkey[:4]}****")
         
     def get_url(self, sendkey: str):
-        # 判断 sendkey 是否以'sctp' 开头，并提取数字构成URL
-        if sendkey.startswith('sctp'):
-            match = re.match(r'sctp(\d+)t', sendkey)
+        # 判断 sendkey 是否以'scx' 开头，并提取数字构成URL
+        if sendkey.startswith('scx'):
+            match = re.match(r'scx-(\d+)', sendkey)
             if match:
                 num = match.group(1)
-                url = f'https://{num}.push.ft07.com/send/{sendkey}.send'
+                url = f'https://{num}.max.ft07.com/v1/send'
             else:
                 raise ValueError('Invalid sendkey format for sctp')
         else:
@@ -45,30 +45,47 @@ class WxPusherNotificationService(BaseNotificationService):
         params = {
             'title': title,
             'desp': desp,
+            'tags': ["HomeAssistant"],
             **options
         }
         headers = {
-            'Content-Type': 'application/json;charset=utf-8'
+            'Authorization': f'Bearer {self._sendkey}',
+            'Content-Type': 'application/json'
         }
-
+        
+        _LOGGER.debug(f"发送URL:{self._api_url}")
+        _LOGGER.debug(f"发送参数:{params}")
+        
         try:
             response = requests.post(self._api_url, json=params, headers=headers)
-            # 强制打印原始响应文本（关键：无论是否JSON，先看内容）
-            # _LOGGER.error(f"API原始响应:{response.text}")  # 临时添加，用于调试
-            
-            result = response.json()
-            # 处理响应
-            if isinstance(result, list):
-                _LOGGER.error(f"API返回列表（错误）:{result} 请核对sendkey")
-            elif isinstance(result, dict):
-                if result.get("code") == 0:
-                    _LOGGER.debug("发送成功")
-                elif result.get("code") == 10001:
-                    _LOGGER.error(f"发送失败:{result.get('error')} 请核对sendkey")
-                else:
-                    _LOGGER.error(f"发送失败:{result}")
+            status = response.status_code
+            try:
+                result = response.json()
+            except ValueError:
+                result = response.text
+
+            # 成功：新版 Server酱 Max 返回 {"pushid": "401", "message_id": "401"}
+            # 旧版 SCT 返回 {"code": 0, ...}
+            if status == 200 and (
+                (isinstance(result, dict) and result.get("pushid"))
+                or (isinstance(result, dict) and result.get("code") == 0)
+            ):
+                _LOGGER.debug(f"发送成功:pushid={result.get('pushid')}")
+                return
+
+            # 失败：按 HTTP 状态码归类提示
+            if isinstance(result, dict):
+                error = result.get("error") or result.get("message") or result
             else:
-                _LOGGER.error(f"未知格式:{type(result)}")
+                error = result
+            _LOGGER.error(f"发送失败:HTTP {status} {error}")
+
+            if status == 401:
+                _LOGGER.error("请核对 sendkey 是否正确、是否已被删除")
+            elif status == 403:
+                _LOGGER.error("域名与 sendkey 所属账号不匹配，或 sendkey 已停用/账号被封禁")
+            elif status == 429:
+                _LOGGER.error(f"触发频率限制，请在 {response.headers.get('Retry-After', '稍后')} 后重试")
 
         except Exception as e:
             _LOGGER.error(f"发送异常:{str(e)}")
